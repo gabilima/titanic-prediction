@@ -2,7 +2,7 @@
 
 import anyio
 import pandas as pd
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from app.api.schemas import (
     BatchPrediction,
@@ -12,11 +12,15 @@ from app.api.schemas import (
     Passenger,
     Prediction,
 )
+from app.api.security import rate_limit
 from app.core.config import get_settings
 from app.ml.model import TitanicModel
 from app.monitoring.metrics import record_predictions
 
+# Probes stay open; everything under /api/v1 needs an API key (when configured)
+# and counts against the rate limit.
 router = APIRouter()
+api_router = APIRouter(prefix="/api/v1", dependencies=[Depends(rate_limit)])
 
 
 def _model(request: Request) -> TitanicModel:
@@ -55,13 +59,13 @@ def ready(request: Request) -> dict:
     return {"status": "ready", "model_version": model.version}
 
 
-@router.get("/api/v1/model", response_model=ModelInfo, tags=["model"])
+@api_router.get("/model", response_model=ModelInfo, tags=["model"])
 def model_info(request: Request) -> ModelInfo:
     model = _model(request)
     return ModelInfo(model_version=model.version, metadata=model.metadata)
 
 
-@router.get("/api/v1/drift", response_model=DriftReport, tags=["model"])
+@api_router.get("/drift", response_model=DriftReport, tags=["model"])
 def drift_report(request: Request) -> DriftReport:
     """PSI per feature for the recent requests; null until enough requests arrived."""
     _model(request)
@@ -84,12 +88,12 @@ async def _score_off_loop(request: Request, passengers: list[Passenger]) -> list
     return await anyio.to_thread.run_sync(_score, request, model, passengers, limiter=limiter)
 
 
-@router.post("/api/v1/predict", response_model=Prediction, tags=["model"])
+@api_router.post("/predict", response_model=Prediction, tags=["model"])
 async def predict(passenger: Passenger, request: Request) -> Prediction:
     return (await _score_off_loop(request, [passenger]))[0]
 
 
-@router.post("/api/v1/predict/batch", response_model=BatchPrediction, tags=["model"])
+@api_router.post("/predict/batch", response_model=BatchPrediction, tags=["model"])
 async def predict_batch(body: BatchRequest, request: Request) -> BatchPrediction:
     max_size = get_settings().max_batch_size
     if len(body.passengers) > max_size:

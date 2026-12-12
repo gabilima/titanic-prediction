@@ -9,3 +9,7 @@ data:
   LOG_FORMAT: json
   PREDICTION_THRESHOLD: "0.5"
   MAX_BATCH_SIZE: "1000"
+  INFERENCE_THREADS: "1"
+  # Per API key and per replica: with N replicas a key can reach N times this rate.
+  RATE_LIMIT_PER_SECOND: "20"
+  RATE_LIMIT_BURST: "40"

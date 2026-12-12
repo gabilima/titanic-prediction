@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Deploys the API to a throwaway kind cluster behind Envoy Gateway and sends a
-# prediction through the gateway. Used by CI; also runs locally with Docker,
+# prediction through the gateway, with an API key. Used by CI; also runs locally with Docker,
 # kind, kubectl and helm installed.
 set -euo pipefail
 
@@ -30,6 +30,8 @@ helm install eg oci://docker.io/envoyproxy/gateway-helm --version "$ENVOY_GATEWA
 
 echo "--- Deploying the API"
 kubectl apply -k k8s
+API_KEY=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
+kubectl -n titanic create secret generic titanic-api-keys --from-literal=API_KEYS="$API_KEY"
 kubectl -n titanic set image deployment/titanic-api api="$IMAGE"
 kubectl -n titanic rollout status deployment/titanic-api --timeout=180s
 
@@ -56,9 +58,13 @@ for _ in $(seq 1 30); do
   sleep 2
 done
 echo
+PASSENGER='{"Pclass": 1, "Sex": "female", "Age": 38, "SibSp": 1, "Parch": 0, "Fare": 71.28, "Embarked": "C"}'
+status_without_key=$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8080/api/v1/predict \
+  -H "Content-Type: application/json" -d "$PASSENGER")
+echo "Without an API key: HTTP $status_without_key"
+[ "$status_without_key" = 401 ]
 curl -sf -X POST localhost:8080/api/v1/predict \
-  -H "Content-Type: application/json" \
-  -d '{"Pclass": 1, "Sex": "female", "Age": 38, "SibSp": 1, "Parch": 0, "Fare": 71.28, "Embarked": "C"}'
+  -H "Content-Type: application/json" -H "X-API-Key: $API_KEY" -d "$PASSENGER"
 echo
 kubectl -n titanic get pods -o wide
 echo "--- Smoke test passed"

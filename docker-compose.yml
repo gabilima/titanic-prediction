@@ -6,6 +6,8 @@ services:
       - "8000:8000"
     environment:
       LOG_LEVEL: INFO
+      # Set API_KEYS in your shell or in .env to require a key; empty leaves the API open.
+      API_KEYS: ${API_KEYS:-}
 
   prometheus:
     image: prom/prometheus:v2.55.1

@@ -9,7 +9,8 @@ import anyio
 from fastapi import FastAPI, Request, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
-from app.api.routes import router
+from app.api.routes import api_router, router
+from app.api.security import TokenBucket
 from app.core.config import get_settings
 from app.core.logging import configure_logging
 from app.ml.model import TitanicModel
@@ -24,6 +25,13 @@ async def lifespan(app: FastAPI):
     settings = get_settings()
     configure_logging(settings.log_level, settings.log_format)
     app.state.inference_limiter = anyio.CapacityLimiter(settings.inference_threads)
+    app.state.rate_limiter = (
+        TokenBucket(settings.rate_limit_per_second, settings.rate_limit_burst)
+        if settings.rate_limit_per_second > 0
+        else None
+    )
+    if not settings.api_key_list:
+        logger.warning("API_KEYS is empty: /api/v1 is open to anyone")
     try:
         app.state.model = TitanicModel.load(settings.model_dir)
         MODEL_INFO.labels(version=app.state.model.version).set(1)
@@ -78,6 +86,7 @@ async def observe_requests(request: Request, call_next):
 
 
 app.include_router(router)
+app.include_router(api_router)
 
 
 @app.get("/metrics", include_in_schema=False)

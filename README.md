@@ -44,6 +44,8 @@ curl -X POST http://localhost:8000/api/v1/predict \
 | GET    | `/ready`                 | Readiness: the model is loaded (503 otherwise) |
 | GET    | `/metrics`               | Prometheus metrics |
 
+Routes under `/api/v1` need an `X-API-Key` header when the server is started with `API_KEYS` (see [Authentication and rate limit](#authentication-and-rate-limit)). The probes and `/metrics` never do.
+
 Input fields use the Kaggle column names. `Age`, `Fare` and `Embarked` may be omitted and are imputed the same way as in training. Invalid values (for example `Pclass: 4` or an unknown field) return 422.
 
 ## Running without Docker
@@ -111,6 +113,21 @@ Every request is logged as one JSON line with a request ID, which is also return
 
 `monitoring/` holds the Prometheus configuration, four alert rules (API down, 5xx rate above 5%, p95 latency of `/api/v1/predict` above 250 ms, input drift) and the provisioned Grafana dashboard.
 
+## Authentication and rate limit
+
+Set `API_KEYS` to a comma-separated list of keys and every route under `/api/v1` asks for one of them in the `X-API-Key` header; a missing or wrong key gets 401. Several keys let you hand one to each client and rotate them one at a time. With `API_KEYS` empty, the API is open and logs a warning at startup. That is the default for local runs, so the quick start works without a key.
+
+```bash
+API_KEYS=change-me docker compose up --build
+curl -X POST http://localhost:8000/api/v1/predict \
+  -H "X-API-Key: change-me" -H "Content-Type: application/json" \
+  -d '{"Pclass": 3, "Sex": "male", "Age": 22, "SibSp": 1, "Parch": 0, "Fare": 7.25, "Embarked": "S"}'
+```
+
+`RATE_LIMIT_PER_SECOND` and `RATE_LIMIT_BURST` turn on a token bucket per key: on average that many requests per second, with bursts up to the burst size. A request over the limit gets 429 with a `Retry-After` header, and shows up in the HTTP metrics with that status. A batch call counts as one request. The Kubernetes ConfigMap sets 20 per second with bursts of 40.
+
+The counters live in each process's memory, so every replica counts on its own: with two replicas a key can get up to twice the limit. A limit shared across replicas needs a shared store, or a [global rate limit at the gateway](https://gateway.envoyproxy.io/docs/tasks/traffic/global-rate-limit/). The probes and `/metrics` are never limited.
+
 ## Load test
 
 `loadtest/locustfile.py` has two [Locust](https://locust.io/) scenarios: one passenger per request, and 100 passengers per request. Each simulated user sends its next request as soon as the previous one returns, so the number of users is the number of requests in flight. `scripts/load_test.py` runs the scenarios one after another and prints the table below.
@@ -118,7 +135,7 @@ Every request is logged as one JSON line with a request ID, which is also return
 ```bash
 pip install -e ".[load]"
 docker run -d --cpus=1 -p 8000:8000 ghcr.io/gabilima/titanic-prediction:latest
-python scripts/load_test.py --duration 60s
+python scripts/load_test.py --duration 60s   # add API_KEY=... if the server needs a key
 ```
 
 One container limited to one CPU, 60 seconds per row, with Locust running on the same 4-vCPU virtual machine (Intel Xeon, 2.30 GHz). Measured on 12 December 2026; expect different numbers on other hardware.
@@ -155,7 +172,7 @@ The first version of the API ran inference in FastAPI's default thread pool, whi
 
 `k8s/gateway/` exposes the API with the [Gateway API](https://gateway-api.sigs.k8s.io/) (Gateway + HTTPRoute) through [Envoy Gateway](https://gateway.envoyproxy.io/). It uses the Gateway API instead of an Ingress because the widely used ingress-nginx controller was [retired in March 2026](https://kubernetes.io/blog/2025/11/11/ingress-nginx-retirement/).
 
-On every push and pull request, CI runs `scripts/k8s_smoke_test.sh`: it creates a [kind](https://kind.sigs.k8s.io/) cluster, installs Envoy Gateway, deploys the image, waits for the rollout and sends a prediction through the gateway. The same script runs locally if you have Docker, kind, kubectl and Helm:
+On every push and pull request, CI runs `scripts/k8s_smoke_test.sh`: it creates a [kind](https://kind.sigs.k8s.io/) cluster, installs Envoy Gateway, deploys the image with a random API key, waits for the rollout, checks that a request without the key gets 401 and sends a prediction with it through the gateway. The same script runs locally if you have Docker, kind, kubectl and Helm:
 
 ```bash
 docker build -t titanic-prediction:local .
@@ -166,6 +183,7 @@ To deploy to your own cluster, push the image to a registry the cluster can pull
 
 ```bash
 kubectl apply -k k8s
+kubectl -n titanic create secret generic titanic-api-keys --from-literal=API_KEYS=<your key>
 kubectl -n titanic set image deployment/titanic-api api=ghcr.io/gabilima/titanic-prediction:latest
 kubectl apply -k k8s/gateway   # needs a Gateway API implementation; edit controllerName if it isn't Envoy Gateway
 ```
@@ -179,7 +197,7 @@ GitHub Actions runs on every push and pull request:
 1. `ruff` (lint and format) and `pytest`. Tests use a small synthetic dataset, so they run offline in a few seconds;
 2. builds the Docker image, starts it and sends a real prediction;
 3. validates the Kubernetes and Gateway API manifests against their schemas;
-4. deploys to a kind cluster and predicts through the gateway (see above).
+4. deploys to a kind cluster and predicts through the gateway with an API key (see above).
 
 When all four pass on `main` or on a version tag (`v1.2.0`), the image is published to GitHub Container Registry as `latest`, as the version number and as the commit SHA:
 
