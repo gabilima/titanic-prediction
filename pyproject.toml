@@ -23,7 +23,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-tracking = ["mlflow>=2.14,<3"]
+tracking = ["mlflow>=3,<4"]
 load = ["locust>=2.30,<3"]
 dev = [
     "pytest>=8,<9",

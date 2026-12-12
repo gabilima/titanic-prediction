@@ -56,12 +56,12 @@ Python 3.11 or newer.
 python -m venv .venv && source .venv/bin/activate
 make install   # pip install -e ".[dev,tracking]"
 make data      # downloads data/raw/train.csv
-make train     # trains, evaluates and writes artifacts/; logs the run to ./mlruns
+make train     # trains, evaluates and writes artifacts/; logs the run to MLflow
 make serve     # http://localhost:8000/docs
 make test
 ```
 
-`make train` logs parameters, metrics and the model to MLflow (`mlflow ui` to browse them). Set `MLFLOW_TRACKING_URI` to use a remote tracking server instead of the local folder.
+`make train` logs parameters, metrics and the model to MLflow, by default in `./mlflow.db` and `./mlruns` (`mlflow ui` to browse them). Set `MLFLOW_TRACKING_URI` to use a tracking server instead.
 
 ## Model
 
@@ -104,6 +104,23 @@ Without `Name`, the same held-out passengers get the same accuracy and a ROC AUC
 | Histogram gradient boosting | + title + family size | 0.819 ± 0.031 | 0.874 ± 0.033 |
 
 The gaps are small next to the spread between folds (about ± 0.03), so read this as "gradient boosting with the title is at least as good as the rest", not as a clear winner. The title helps every model, most of all the linear one. Family size (`SibSp + Parch + 1`) adds nothing the model can't already get from `SibSp` and `Parch`, so it was left out. The previous model, the random forest on the inputs only, scored 0.805 accuracy and 0.841 ROC AUC on the held-out passengers.
+
+## Retraining and model registry
+
+A new model only replaces the current one if it does at least as well on the same held-out passengers. `app/ml/promote.py` scores both models (the "champion" in service and the newly trained "challenger") on the 20% split that training sets aside, and compares their ROC AUC. It is used in two places.
+
+**In CI, on every pull request.** The `model-gate` job trains the model from the pull request's code and data and compares it with the model inside the published `latest` image. It fails if ROC AUC drops by more than 0.005, so a change that makes the model worse cannot be released by accident; the decision is shown in the job summary. New training data arrives the same way: a pull request that changes the pinned URL and hash in `scripts/download_data.py`. Once it is merged, CI publishes an image trained on the new data.
+
+**Locally, with the MLflow Model Registry** (`pip install -e ".[tracking]"`):
+
+```bash
+python -m app.ml.train --register            # new version of "titanic-survival", alias "challenger"
+python -m app.ml.promote --registry --export artifacts
+```
+
+`promote` moves the alias `champion` to the challenger only if it beats the champion by at least 0.001 ROC AUC, then writes the champion's files to `artifacts/`, which is what the API and the Docker image load. The API itself never talks to MLflow. Exit code 0 means promoted, 1 means the champion stays.
+
+Limits worth knowing: the Kaggle data never changes, so retraining on it gives the same model and promotes nothing. Comparing on the held-out split of the new data favours the champion if it was trained on some of those passengers, which makes the gate stricter, not looser. And the champion in CI is loaded from a pickle made by older code, so a pull request that renames something the pickle refers to will break the gate and has to be compared by hand.
 
 ## Design choices
 
@@ -223,9 +240,10 @@ GitHub Actions runs on every push and pull request:
 1. `ruff` (lint and format) and `pytest`. Tests use a small synthetic dataset, so they run offline in a few seconds;
 2. builds the Docker image, starts it and sends a real prediction;
 3. validates the Kubernetes and Gateway API manifests against their schemas;
-4. deploys to a kind cluster and predicts through the gateway with an API key (see above).
+4. deploys to a kind cluster and predicts through the gateway with an API key (see above);
+5. trains the model and checks it is not worse than the published one (see [Retraining and model registry](#retraining-and-model-registry)).
 
-When all four pass on `main` or on a version tag (`v1.2.0`), the image is published to GitHub Container Registry as `latest`, as the version number and as the commit SHA:
+When all five pass on `main` or on a version tag (`v1.2.0`), the image is published to GitHub Container Registry as `latest`, as the version number and as the commit SHA:
 
 ```bash
 docker run -p 8000:8000 ghcr.io/gabilima/titanic-prediction:latest
@@ -237,7 +255,7 @@ docker run -p 8000:8000 ghcr.io/gabilima/titanic-prediction:latest
 app/
   api/          routes and request/response schemas
   core/         settings and JSON logging
-  ml/           features, model artifact, training script
+  ml/           features, model artifact, training, promotion gate, MLflow registry
   monitoring/   Prometheus metrics
   main.py       FastAPI app, request logging and metrics middleware
 k8s/            Kubernetes manifests (kustomize)
