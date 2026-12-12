@@ -1,0 +1,100 @@
+PASSENGER = {
+    "Pclass": 1,
+    "Sex": "female",
+    "Age": 29,
+    "SibSp": 0,
+    "Parch": 0,
+    "Fare": 80.0,
+    "Embarked": "C",
+}
+
+
+def test_health_and_ready(client):
+    assert client.get("/health").json() == {"status": "ok"}
+    body = client.get("/ready").json()
+    assert body["status"] == "ready"
+    assert body["model_version"]
+
+
+def test_predict(client):
+    response = client.post("/api/v1/predict", json=PASSENGER)
+    assert response.status_code == 200
+    body = response.json()
+    assert 0 <= body["survival_probability"] <= 1
+    assert body["survived"] == (body["survival_probability"] >= 0.5)
+    assert response.headers["X-Request-ID"]
+
+
+def test_predict_accepts_missing_optional_fields(client):
+    passenger = {k: v for k, v in PASSENGER.items() if k not in ("Age", "Fare", "Embarked")}
+    assert client.post("/api/v1/predict", json=passenger).status_code == 200
+
+
+def test_predict_rejects_invalid_input(client):
+    for bad in [
+        {**PASSENGER, "Pclass": 4},
+        {**PASSENGER, "Sex": "unknown"},
+        {**PASSENGER, "Age": -1},
+        {**PASSENGER, "Embarked": "X"},
+        {**PASSENGER, "unexpected": 1},
+        {k: v for k, v in PASSENGER.items() if k != "Sex"},
+    ]:
+        assert client.post("/api/v1/predict", json=bad).status_code == 422, bad
+
+
+def test_batch_predict(client):
+    response = client.post("/api/v1/predict/batch", json={"passengers": [PASSENGER] * 3})
+    assert response.status_code == 200
+    predictions = response.json()["predictions"]
+    assert len(predictions) == 3
+    assert len({p["survival_probability"] for p in predictions}) == 1
+
+
+def test_batch_limits(client, monkeypatch):
+    assert client.post("/api/v1/predict/batch", json={"passengers": []}).status_code == 422
+    monkeypatch.setenv("MAX_BATCH_SIZE", "2")
+    from app.core.config import get_settings
+
+    get_settings.cache_clear()
+    response = client.post("/api/v1/predict/batch", json={"passengers": [PASSENGER] * 3})
+    assert response.status_code == 422
+
+
+def test_model_info(client):
+    body = client.get("/api/v1/model").json()
+    assert body["metadata"]["algorithm"] == "RandomForestClassifier"
+    assert "test_metrics" in body["metadata"]
+
+
+def test_metrics_endpoint_counts_predictions(client):
+    client.post("/api/v1/predict", json=PASSENGER)
+    response = client.get("/metrics", follow_redirects=False)
+    assert response.status_code == 200
+    text = response.text
+    assert "titanic_predictions_total" in text
+    assert 'path="/api/v1/predict"' in text
+    assert "titanic_model_info" in text
+
+
+def test_service_starts_without_model(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app.core.config import get_settings
+
+    monkeypatch.setenv("MODEL_DIR", str(tmp_path))
+    get_settings.cache_clear()
+    from app.main import app
+
+    with TestClient(app) as client:
+        assert client.get("/health").status_code == 200
+        assert client.get("/ready").status_code == 503
+        assert client.post("/api/v1/predict", json=PASSENGER).status_code == 503
+    get_settings.cache_clear()
+
+
+def test_metrics_scrapes_and_unknown_paths_are_not_counted_per_path(client):
+    client.get("/metrics")
+    client.get("/does-not-exist-123")
+    text = client.get("/metrics").text
+    assert 'path="/metrics' not in text
+    assert "does-not-exist-123" not in text

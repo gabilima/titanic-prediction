@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# Data and model artifacts (recreated by `make data` and `make train`)
+data/
+artifacts/
+mlruns/
+mlartifacts/
+*.joblib
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
