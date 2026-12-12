@@ -27,6 +27,15 @@ PREDICTION_PROBABILITY = Histogram(
     "Predicted survival probability",
     buckets=(0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0),
 )
+FEATURE_PSI = Gauge(
+    "titanic_feature_psi",
+    "Population Stability Index of recent inputs against the training data",
+    ["feature"],
+)
+DRIFT_WINDOW = Gauge(
+    "titanic_drift_window_size",
+    "Passengers currently in the drift window",
+)
 MODEL_INFO = Gauge(
     "titanic_model_info",
     "Model currently served (value is always 1)",
@@ -38,3 +47,12 @@ def record_predictions(probabilities: list[float], survived: list[bool]) -> None
     for probability, outcome in zip(probabilities, survived, strict=True):
         PREDICTION_PROBABILITY.observe(probability)
         PREDICTIONS.labels(outcome="survived" if outcome else "not_survived").inc()
+
+
+def update_drift_metrics(monitor) -> None:
+    if monitor is None:
+        return
+    DRIFT_WINDOW.set(len(monitor.window))
+    scores = monitor.scores()
+    for feature, value in (scores or {}).items():
+        FEATURE_PSI.labels(feature=feature).set(value)

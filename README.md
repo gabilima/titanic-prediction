@@ -39,6 +39,7 @@ curl -X POST http://localhost:8000/api/v1/predict \
 | POST   | `/api/v1/predict`        | Score one passenger |
 | POST   | `/api/v1/predict/batch`  | Score up to 1,000 passengers in one call |
 | GET    | `/api/v1/model`          | Version, parameters and test metrics of the loaded model |
+| GET    | `/api/v1/drift`          | Input drift (PSI) per feature over the recent requests |
 | GET    | `/health`                | Liveness: the process is up |
 | GET    | `/ready`                 | Readiness: the model is loaded (503 otherwise) |
 | GET    | `/metrics`               | Prometheus metrics |
@@ -92,16 +93,23 @@ The API exports:
 
 - `titanic_http_requests_total` and `titanic_http_request_duration_seconds`, labelled by route template (not raw path, to keep cardinality bounded);
 - `titanic_predictions_total` by predicted outcome;
-- `titanic_prediction_probability`, a histogram of predicted probabilities. A shift in this distribution is a cheap early signal that the incoming data has drifted;
+- `titanic_prediction_probability`, a histogram of predicted probabilities;
+- `titanic_feature_psi`, input drift per feature (see below), and `titanic_drift_window_size`;
 - `titanic_model_info`, with the served model version as a label.
+
+### Input drift
+
+Training stores a profile of each feature next to the model: decile bins for numbers, category shares for categories, with missing values as their own bin. The API keeps the last 500 passengers it scored and compares them with that profile using the Population Stability Index (PSI). The result is exported per feature to Prometheus and returned by `GET /api/v1/drift`. Nothing is computed until at least 100 passengers have arrived, and each replica measures the traffic it received.
+
+A common rule of thumb reads PSI below 0.1 as stable and above 0.25 as a large shift, so the `TitanicInputDrift` alert fires above 0.25 for 15 minutes. Small windows are noisy: scoring the 179 held-out passengers, which come from the same data as training, gives a PSI of 0.10 for `Age` and below 0.06 for every other feature. Tripling every fare gives 3.6 for `Fare`.
 
 Every request is logged as one JSON line with a request ID, which is also returned in the `X-Request-ID` header.
 
 ![Grafana dashboard](docs/grafana-dashboard.png)
 
-*The provisioned dashboard after a few minutes of synthetic traffic (random passengers plus some invalid requests, which show up as 422).*
+*The provisioned dashboard after a few minutes of synthetic traffic: passengers resampled from the training data, then a shift to first-class women with no recorded age, plus some invalid requests (the 422s).*
 
-`monitoring/` holds the Prometheus configuration, three alert rules (API down, 5xx rate above 5%, p95 latency of `/api/v1/predict` above 250 ms) and the provisioned Grafana dashboard.
+`monitoring/` holds the Prometheus configuration, four alert rules (API down, 5xx rate above 5%, p95 latency of `/api/v1/predict` above 250 ms, input drift) and the provisioned Grafana dashboard.
 
 ## Kubernetes
 

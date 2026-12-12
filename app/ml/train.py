@@ -23,6 +23,7 @@ from sklearn.model_selection import StratifiedKFold, cross_val_score, train_test
 from app.core.logging import configure_logging
 from app.ml.features import FEATURES, TARGET
 from app.ml.model import DEFAULT_PARAMS, TitanicModel, build_pipeline
+from app.monitoring.drift import build_reference
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +79,8 @@ def train(
         "n_test": len(X_test),
         "test_metrics": {k: round(v, 4) for k, v in metrics.items()},
         "sklearn_version": sklearn.__version__,
+        # Profile of the training inputs, used by the API to measure drift.
+        "reference": build_reference(X_train),
     }
     return model, metrics
 

@@ -98,3 +98,19 @@ def test_metrics_scrapes_and_unknown_paths_are_not_counted_per_path(client):
     text = client.get("/metrics").text
     assert 'path="/metrics' not in text
     assert "does-not-exist-123" not in text
+
+
+def test_drift_endpoint_and_metrics(client, dataset):
+    body = client.get("/api/v1/drift").json()
+    assert body["psi"] is None
+    assert body["window_size"] == 0
+
+    shifted = {**PASSENGER, "Sex": "female", "Pclass": 1}
+    client.post("/api/v1/predict/batch", json={"passengers": [shifted] * 150})
+    body = client.get("/api/v1/drift").json()
+    assert body["window_size"] == 150
+    assert body["psi"]["Sex"] > 0.25
+
+    text = client.get("/metrics").text
+    assert 'titanic_feature_psi{feature="Sex"}' in text
+    assert "titanic_drift_window_size 150.0" in text
