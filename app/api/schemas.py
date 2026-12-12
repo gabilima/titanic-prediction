@@ -56,3 +56,9 @@ class ModelInfo(BaseModel):
 
     model_version: str
     metadata: dict
+
+
+class DriftReport(BaseModel):
+    window_size: int
+    min_samples: int
+    psi: dict[str, float] | None

@@ -12,7 +12,8 @@ from app.api.routes import router
 from app.core.config import get_settings
 from app.core.logging import configure_logging
 from app.ml.model import TitanicModel
-from app.monitoring.metrics import HTTP_LATENCY, HTTP_REQUESTS, MODEL_INFO
+from app.monitoring.drift import DriftMonitor
+from app.monitoring.metrics import HTTP_LATENCY, HTTP_REQUESTS, MODEL_INFO, update_drift_metrics
 
 logger = logging.getLogger("app")
 
@@ -24,10 +25,17 @@ async def lifespan(app: FastAPI):
     try:
         app.state.model = TitanicModel.load(settings.model_dir)
         MODEL_INFO.labels(version=app.state.model.version).set(1)
+        reference = app.state.model.metadata.get("reference")
+        app.state.drift = (
+            DriftMonitor(reference, settings.drift_window_size, settings.drift_min_samples)
+            if reference
+            else None
+        )
         logger.info("Model loaded", extra={"model_version": app.state.model.version})
     except FileNotFoundError:
         # Start anyway so /health answers; /ready reports 503 until a model exists.
         app.state.model = None
+        app.state.drift = None
         logger.exception("Model not found; serving without a model")
     yield
 
@@ -71,5 +79,6 @@ app.include_router(router)
 
 
 @app.get("/metrics", include_in_schema=False)
-def metrics() -> Response:
+def metrics(request: Request) -> Response:
+    update_drift_metrics(getattr(request.app.state, "drift", None))
     return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)

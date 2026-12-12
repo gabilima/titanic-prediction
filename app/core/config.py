@@ -21,6 +21,10 @@ class Settings(BaseSettings):
     # A passenger is predicted to survive when the probability is at or above this value.
     prediction_threshold: float = 0.5
     max_batch_size: int = 1000
+    # Drift is measured on the last `drift_window_size` passengers scored, once at
+    # least `drift_min_samples` have arrived.
+    drift_window_size: int = 500
+    drift_min_samples: int = 100
 
 
 @lru_cache

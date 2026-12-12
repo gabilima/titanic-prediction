@@ -29,3 +29,11 @@ groups:
           severity: warning
         annotations:
           summary: p95 latency of /api/v1/predict is above 250 ms.
+
+      - alert: TitanicInputDrift
+        expr: max by (feature) (titanic_feature_psi) > 0.25
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Inputs for {{ $labels.feature }} drifted from the training data (PSI above 0.25)."

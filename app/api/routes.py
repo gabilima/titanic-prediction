@@ -3,7 +3,14 @@
 import pandas as pd
 from fastapi import APIRouter, HTTPException, Request, status
 
-from app.api.schemas import BatchPrediction, BatchRequest, ModelInfo, Passenger, Prediction
+from app.api.schemas import (
+    BatchPrediction,
+    BatchRequest,
+    DriftReport,
+    ModelInfo,
+    Passenger,
+    Prediction,
+)
 from app.core.config import get_settings
 from app.ml.model import TitanicModel
 from app.monitoring.metrics import record_predictions
@@ -18,12 +25,16 @@ def _model(request: Request) -> TitanicModel:
     return model
 
 
-def _score(model: TitanicModel, passengers: list[Passenger]) -> list[Prediction]:
+def _score(request: Request, model: TitanicModel, passengers: list[Passenger]) -> list[Prediction]:
     threshold = get_settings().prediction_threshold
-    frame = pd.DataFrame([p.model_dump() for p in passengers])
+    rows = [p.model_dump() for p in passengers]
+    frame = pd.DataFrame(rows)
     probabilities = model.predict_proba(frame)
     survived = [p >= threshold for p in probabilities]
     record_predictions(probabilities, survived)
+    drift = getattr(request.app.state, "drift", None)
+    if drift is not None:
+        drift.add(rows)
     return [
         Prediction(survived=s, survival_probability=round(p, 4), model_version=model.version)
         for p, s in zip(probabilities, survived, strict=True)
@@ -49,11 +60,23 @@ def model_info(request: Request) -> ModelInfo:
     return ModelInfo(model_version=model.version, metadata=model.metadata)
 
 
+@router.get("/api/v1/drift", response_model=DriftReport, tags=["model"])
+def drift_report(request: Request) -> DriftReport:
+    """PSI per feature for the recent requests; null until enough requests arrived."""
+    _model(request)
+    drift = getattr(request.app.state, "drift", None)
+    if drift is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "This model has no reference profile")
+    return DriftReport(
+        window_size=len(drift.window), min_samples=drift.min_samples, psi=drift.scores()
+    )
+
+
 # Plain `def` (not `async def`): scikit-learn inference is CPU-bound, so FastAPI runs
 # these handlers in its thread pool instead of blocking the event loop.
 @router.post("/api/v1/predict", response_model=Prediction, tags=["model"])
 def predict(passenger: Passenger, request: Request) -> Prediction:
-    return _score(_model(request), [passenger])[0]
+    return _score(request, _model(request), [passenger])[0]
 
 
 @router.post("/api/v1/predict/batch", response_model=BatchPrediction, tags=["model"])
@@ -62,4 +85,6 @@ def predict_batch(body: BatchRequest, request: Request) -> BatchPrediction:
     if len(body.passengers) > max_size:
         raise HTTPException(422, f"Batch is limited to {max_size} passengers")
     model = _model(request)
-    return BatchPrediction(predictions=_score(model, body.passengers), model_version=model.version)
+    return BatchPrediction(
+        predictions=_score(request, model, body.passengers), model_version=model.version
+    )
