@@ -116,13 +116,19 @@ kubectl -n titanic port-forward svc/titanic-api 8000:80
 
 CI validates the manifests against the Kubernetes 1.31 schema with kubeconform. They have not been applied to a real cluster yet.
 
-## CI
+## CI/CD
 
 GitHub Actions runs on every push and pull request:
 
 1. `ruff` (lint and format) and `pytest`. Tests use a small synthetic dataset, so they run offline in a few seconds;
 2. builds the Docker image, starts it and sends a real prediction;
 3. validates the Kubernetes manifests.
+
+When all three pass on `main` or on a version tag (`v1.2.0`), the image is published to GitHub Container Registry as `latest`, as the version number and as the commit SHA:
+
+```bash
+docker run -p 8000:8000 ghcr.io/gabilima/titanic-prediction:latest
+```
 
 ## Project layout
 
