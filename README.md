@@ -83,7 +83,7 @@ Results of `make train` on the 891-passenger training set:
 
 - **One artifact for preprocessing and model.** Both live in a single scikit-learn `Pipeline` saved with joblib, so the service cannot apply different preprocessing from training. A `model_metadata.json` next to it records version, parameters, metrics and the scikit-learn version.
 - **The model is trained during `docker build`.** The image is self-contained and reproducible: the data download is checked against a SHA-256 hash and training uses fixed seeds. The final stage carries only the installed package and the artifact, runs as a non-root user and works with a read-only filesystem.
-- **Inference handlers are plain `def`.** scikit-learn is CPU-bound, so FastAPI runs those handlers in its thread pool instead of blocking the event loop.
+- **Inference runs in a worker thread, one at a time per process.** scikit-learn is CPU-bound, so it runs off the event loop; a limit of one thread (`INFERENCE_THREADS`) avoids the GIL contention that halved throughput in the load test.
 - **One Uvicorn worker per container.** Scaling happens with replicas (see the HPA). It also keeps Prometheus counters correct, since each worker process would otherwise keep its own.
 - **Liveness and readiness are separate.** The service starts even without a model, so `/health` still answers while `/ready` returns 503 and Kubernetes keeps traffic away.
 
@@ -110,6 +110,44 @@ Every request is logged as one JSON line with a request ID, which is also return
 *The provisioned dashboard after a few minutes of synthetic traffic: passengers resampled from the training data, then a shift to first-class women with no recorded age, plus some invalid requests (the 422s).*
 
 `monitoring/` holds the Prometheus configuration, four alert rules (API down, 5xx rate above 5%, p95 latency of `/api/v1/predict` above 250 ms, input drift) and the provisioned Grafana dashboard.
+
+## Load test
+
+`loadtest/locustfile.py` has two [Locust](https://locust.io/) scenarios: one passenger per request, and 100 passengers per request. Each simulated user sends its next request as soon as the previous one returns, so the number of users is the number of requests in flight. `scripts/load_test.py` runs the scenarios one after another and prints the table below.
+
+```bash
+pip install -e ".[load]"
+docker run -d --cpus=1 -p 8000:8000 ghcr.io/gabilima/titanic-prediction:latest
+python scripts/load_test.py --duration 60s
+```
+
+One container limited to one CPU, 60 seconds per row, with Locust running on the same 4-vCPU virtual machine (Intel Xeon, 2.30 GHz). Measured on 12 December 2026; expect different numbers on other hardware.
+
+| Scenario | Concurrent users | Requests/s | Passengers/s | p50 (ms) | p95 (ms) | p99 (ms) | Errors |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 passenger per request | 1 | 87 | 87 | 10 | 18 | 25 | 0 / 5223 |
+| 1 passenger per request | 10 | 92 | 92 | 110 | 130 | 170 | 0 / 5521 |
+| 1 passenger per request | 50 | 76 | 76 | 650 | 820 | 920 | 0 / 4553 |
+| 100 passengers per request | 1 | 76 | 7,554 | 12 | 17 | 23 | 0 / 4533 |
+| 100 passengers per request | 10 | 75 | 7,459 | 130 | 190 | 220 | 0 / 4476 |
+
+What the numbers say:
+
+- One process answers about 90 requests per second, and a request on its own takes about 10 ms.
+- Scoring 100 passengers takes about as long as scoring one (12 ms against 10 ms at the median). Almost all of the time is a fixed cost per call. Timed outside the API, the preprocessing step takes about 2.6 ms and the forest about 3.5 ms for a single passenger, and the whole pipeline goes only from 6.7 ms to 7.2 ms for 100 passengers; HTTP and validation add the rest. A client with many passengers should use the batch endpoint: about 7,500 passengers per second instead of about 90.
+- Past about 10 requests in flight, extra requests only wait in line: the median goes from 110 ms with 10 users to 650 ms with 50.
+- More CPUs help only with more processes. Two Uvicorn workers on two CPUs served 144 requests per second with 10 users and 148 with 50 (p95 of 100 ms and 400 ms). In Kubernetes that means more replicas, which is what the HPA adds.
+
+### What the first run found
+
+The first version of the API ran inference in FastAPI's default thread pool, which allows up to 40 threads. Inference holds Python's GIL most of the time, so parallel requests fought over it, and throughput fell when load went up. Pinning the container to a single core (`--cpuset-cpus=0`) made the drop disappear. Limiting inference to one thread per process fixed it. Same setup as above:
+
+| Scenario | Concurrent users | Requests/s before | Requests/s after | p95 before (ms) | p95 after (ms) |
+|---|---:|---:|---:|---:|---:|
+| 1 passenger per request | 1 | 80 | 87 | 19 | 18 |
+| 1 passenger per request | 10 | 55 | 92 | 240 | 130 |
+| 1 passenger per request | 50 | 55 | 76 | 1200 | 820 |
+| 100 passengers per request | 10 | 49 | 75 | 280 | 190 |
 
 ## Kubernetes
 
@@ -159,8 +197,9 @@ app/
   monitoring/   Prometheus metrics
   main.py       FastAPI app, request logging and metrics middleware
 k8s/            Kubernetes manifests (kustomize)
+loadtest/       Locust scenarios
 monitoring/     Prometheus config, alert rules, Grafana dashboard
-scripts/        data download
+scripts/        data download, kind smoke test, load test runner
 tests/          model and API tests
 ```
 

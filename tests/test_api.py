@@ -1,3 +1,9 @@
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+from fastapi.testclient import TestClient
+
 PASSENGER = {
     "Pclass": 1,
     "Sex": "female",
@@ -114,3 +120,52 @@ def test_drift_endpoint_and_metrics(client, dataset):
     text = client.get("/metrics").text
     assert 'titanic_feature_psi{feature="Sex"}' in text
     assert "titanic_drift_window_size 150.0" in text
+
+
+def _max_concurrent_inferences(client, monkeypatch, requests: int) -> int:
+    """Send requests in parallel and return how many inferences overlapped at most."""
+    model = client.app.state.model
+    original = model.predict_proba
+    lock = threading.Lock()
+    state = {"running": 0, "max": 0}
+
+    def slow_predict_proba(frame):
+        with lock:
+            state["running"] += 1
+            state["max"] = max(state["max"], state["running"])
+        time.sleep(0.05)
+        try:
+            return original(frame)
+        finally:
+            with lock:
+                state["running"] -= 1
+
+    monkeypatch.setattr(model, "predict_proba", slow_predict_proba)
+    with ThreadPoolExecutor(max_workers=requests) as pool:
+        codes = list(
+            pool.map(
+                lambda _: client.post("/api/v1/predict", json=PASSENGER).status_code,
+                range(requests),
+            )
+        )
+    assert codes == [200] * requests
+    return state["max"]
+
+
+def test_inference_runs_one_at_a_time_by_default(client, monkeypatch):
+    assert _max_concurrent_inferences(client, monkeypatch, requests=8) == 1
+
+
+def test_inference_threads_setting_raises_the_cap(model_dir, monkeypatch):
+    monkeypatch.setenv("MODEL_DIR", str(model_dir))
+    monkeypatch.setenv("INFERENCE_THREADS", "3")
+    from app.core.config import get_settings
+
+    get_settings.cache_clear()
+    from app.main import app
+
+    try:
+        with TestClient(app) as client:
+            assert _max_concurrent_inferences(client, monkeypatch, requests=8) == 3
+    finally:
+        get_settings.cache_clear()

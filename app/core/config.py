@@ -21,6 +21,10 @@ class Settings(BaseSettings):
     # A passenger is predicted to survive when the probability is at or above this value.
     prediction_threshold: float = 0.5
     max_batch_size: int = 1000
+    # Threads that run model inference at the same time in one process. Inference holds
+    # the GIL most of the time, so more threads mostly add contention: scale with more
+    # processes or replicas instead (see "Load test" in the README).
+    inference_threads: int = 1
     # Drift is measured on the last `drift_window_size` passengers scored, once at
     # least `drift_min_samples` have arrived.
     drift_window_size: int = 500

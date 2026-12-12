@@ -1,5 +1,6 @@
 """HTTP endpoints."""
 
+import anyio
 import pandas as pd
 from fastapi import APIRouter, HTTPException, Request, status
 
@@ -72,19 +73,26 @@ def drift_report(request: Request) -> DriftReport:
     )
 
 
-# Plain `def` (not `async def`): scikit-learn inference is CPU-bound, so FastAPI runs
-# these handlers in its thread pool instead of blocking the event loop.
+async def _score_off_loop(request: Request, passengers: list[Passenger]) -> list[Prediction]:
+    """Run inference in a worker thread, at most `inference_threads` at a time.
+
+    The cap matters: with FastAPI's default pool of 40 threads, concurrent requests
+    fight over the GIL and throughput drops by about half (see "Load test" in the README).
+    """
+    model = _model(request)
+    limiter = getattr(request.app.state, "inference_limiter", None)
+    return await anyio.to_thread.run_sync(_score, request, model, passengers, limiter=limiter)
+
+
 @router.post("/api/v1/predict", response_model=Prediction, tags=["model"])
-def predict(passenger: Passenger, request: Request) -> Prediction:
-    return _score(request, _model(request), [passenger])[0]
+async def predict(passenger: Passenger, request: Request) -> Prediction:
+    return (await _score_off_loop(request, [passenger]))[0]
 
 
 @router.post("/api/v1/predict/batch", response_model=BatchPrediction, tags=["model"])
-def predict_batch(body: BatchRequest, request: Request) -> BatchPrediction:
+async def predict_batch(body: BatchRequest, request: Request) -> BatchPrediction:
     max_size = get_settings().max_batch_size
     if len(body.passengers) > max_size:
         raise HTTPException(422, f"Batch is limited to {max_size} passengers")
-    model = _model(request)
-    return BatchPrediction(
-        predictions=_score(request, model, body.passengers), model_version=model.version
-    )
+    predictions = await _score_off_loop(request, body.passengers)
+    return BatchPrediction(predictions=predictions, model_version=predictions[0].model_version)
