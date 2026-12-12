@@ -5,6 +5,7 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 
+import anyio
 from fastapi import FastAPI, Request, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
@@ -22,6 +23,7 @@ logger = logging.getLogger("app")
 async def lifespan(app: FastAPI):
     settings = get_settings()
     configure_logging(settings.log_level, settings.log_format)
+    app.state.inference_limiter = anyio.CapacityLimiter(settings.inference_threads)
     try:
         app.state.model = TitanicModel.load(settings.model_dir)
         MODEL_INFO.labels(version=app.state.model.version).set(1)

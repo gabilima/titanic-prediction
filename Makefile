@@ -1,4 +1,4 @@
-.PHONY: install data train serve test lint docker up down
+.PHONY: install data train serve test lint docker up down loadtest
 
 install:
 	pip install -e ".[dev,tracking]"
@@ -26,3 +26,6 @@ up:
 
 down:
 	docker compose down
+
+loadtest:
+	python scripts/load_test.py --duration 60s
