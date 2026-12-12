@@ -3,10 +3,12 @@
 Usage:
     python -m app.ml.train --data data/raw/train.csv --output artifacts
     python -m app.ml.train --data data/raw/train.csv --output artifacts --mlflow
+    python -m app.ml.train --data data/raw/train.csv --output artifacts --register
 
 With --mlflow (needs `pip install -e ".[tracking]"`), parameters, metrics and the model
-are also logged to MLflow; by default to a local ./mlruns folder, or to the server
-in the MLFLOW_TRACKING_URI environment variable.
+are also logged to MLflow; by default to ./mlflow.db and ./mlruns, or to the server
+in the MLFLOW_TRACKING_URI environment variable. --register also adds the model to the
+MLflow Model Registry as the new challenger (see app.ml.promote).
 """
 
 import argparse
@@ -85,17 +87,30 @@ def train(
     return model, metrics
 
 
-def log_to_mlflow(model: TitanicModel, metrics: dict[str, float], data_path: Path) -> str:
+def log_to_mlflow(
+    model: TitanicModel, metrics: dict[str, float], data_path: Path, register: bool = False
+) -> None:
+    """Log the run to MLflow; with `register`, also add it to the Model Registry."""
     import mlflow
     import mlflow.sklearn
 
+    from app.ml import registry
+
     mlflow.set_experiment("titanic-survival")
     with mlflow.start_run() as run:
+        model.metadata["mlflow_run_id"] = run.info.run_id
         mlflow.log_params(model.metadata["params"])
         mlflow.log_param("data_path", str(data_path))
         mlflow.log_metrics(metrics)
-        mlflow.sklearn.log_model(model.pipeline, artifact_path="model")
-        return run.info.run_id
+        if register:
+            version = registry.log_and_register(model)
+            logger.info("Registered %s version %s as challenger", registry.MODEL_NAME, version)
+        else:
+            mlflow.sklearn.log_model(
+                model.pipeline,
+                name="model",
+                serialization_format=mlflow.sklearn.SERIALIZATION_FORMAT_CLOUDPICKLE,
+            )
 
 
 def main() -> None:
@@ -103,6 +118,11 @@ def main() -> None:
     parser.add_argument("--data", type=Path, default=Path("data/raw/train.csv"))
     parser.add_argument("--output", type=Path, default=Path("artifacts"))
     parser.add_argument("--mlflow", action="store_true", help="also log the run to MLflow")
+    parser.add_argument(
+        "--register",
+        action="store_true",
+        help="log to MLflow and register the model as the new challenger",
+    )
     args = parser.parse_args()
 
     configure_logging(fmt="text")
@@ -110,8 +130,8 @@ def main() -> None:
     logger.info("Loaded %d rows from %s", len(df), args.data)
 
     model, metrics = train(df)
-    if args.mlflow:
-        model.metadata["mlflow_run_id"] = log_to_mlflow(model, metrics, args.data)
+    if args.mlflow or args.register:
+        log_to_mlflow(model, metrics, args.data, register=args.register)
     model.save(args.output)
 
     logger.info("Saved model version %s to %s", model.version, args.output)
