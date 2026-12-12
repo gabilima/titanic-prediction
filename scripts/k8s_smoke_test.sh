@@ -9,7 +9,19 @@ CLUSTER="${CLUSTER:-titanic}"
 ENVOY_GATEWAY_VERSION="${ENVOY_GATEWAY_VERSION:-v1.10.1}"
 
 kind create cluster --name "$CLUSTER" --wait 120s
-trap 'kind delete cluster --name "$CLUSTER"' EXIT
+
+on_exit() {
+  status=$?
+  if [ "$status" -ne 0 ]; then
+    echo "--- Failed; cluster state for debugging"
+    kubectl get pods -A || true
+    kubectl -n titanic describe gateway/titanic httproute/titanic-api || true
+  fi
+  [ -n "${PORT_FORWARD:-}" ] && kill "$PORT_FORWARD" 2>/dev/null
+  kind delete cluster --name "$CLUSTER"
+  exit "$status"
+}
+trap on_exit EXIT
 kind load docker-image "$IMAGE" --name "$CLUSTER"
 
 echo "--- Installing Envoy Gateway $ENVOY_GATEWAY_VERSION (includes the Gateway API CRDs)"
@@ -23,13 +35,21 @@ kubectl -n titanic rollout status deployment/titanic-api --timeout=180s
 
 echo "--- Exposing it through the gateway"
 kubectl apply -k k8s/gateway
-kubectl -n titanic wait --for=condition=Programmed gateway/titanic --timeout=180s
-ENVOY_SERVICE=$(kubectl -n envoy-gateway-system get service \
-  --selector=gateway.envoyproxy.io/owning-gateway-namespace=titanic,gateway.envoyproxy.io/owning-gateway-name=titanic \
+# kind has no load balancer, so the Gateway never gets an external address and never
+# reports Programmed. Wait until it is Accepted and its Envoy proxy is running, then
+# reach the proxy with a port-forward.
+kubectl -n titanic wait --for=condition=Accepted gateway/titanic --timeout=120s
+kubectl -n titanic wait --for=condition=Accepted httproute/titanic-api --timeout=120s || true
+OWNER=gateway.envoyproxy.io/owning-gateway-namespace=titanic,gateway.envoyproxy.io/owning-gateway-name=titanic
+for _ in $(seq 1 60); do
+  kubectl -n envoy-gateway-system get deployment --selector="$OWNER" -o name | grep -q . && break
+  sleep 2
+done
+kubectl -n envoy-gateway-system wait --for=condition=Available deployment --selector="$OWNER" --timeout=180s
+ENVOY_SERVICE=$(kubectl -n envoy-gateway-system get service --selector="$OWNER" \
   -o jsonpath='{.items[0].metadata.name}')
 kubectl -n envoy-gateway-system port-forward "service/$ENVOY_SERVICE" 8080:80 >/dev/null &
 PORT_FORWARD=$!
-trap 'kill $PORT_FORWARD; kind delete cluster --name "$CLUSTER"' EXIT
 
 for _ in $(seq 1 30); do
   curl -sf localhost:8080/ready && break
