@@ -1,4 +1,4 @@
-.PHONY: install data train serve test lint docker up down loadtest
+.PHONY: install data train serve test lint docker up down loadtest compare
 
 install:
 	pip install -e ".[dev,tracking]"
@@ -29,3 +29,6 @@ down:
 
 loadtest:
 	python scripts/load_test.py --duration 60s
+
+compare:
+	python scripts/compare_models.py --data data/raw/train.csv

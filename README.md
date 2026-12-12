@@ -2,7 +2,7 @@
 
 A small, complete example of taking a scikit-learn model to production: training with tracked metrics, a FastAPI service, Prometheus metrics with a Grafana dashboard, a Docker image that trains the model at build time, Kubernetes manifests and CI.
 
-The model itself is deliberately simple (a random forest on the Kaggle Titanic data). The interesting part is the engineering around it.
+The model itself is deliberately simple (gradient boosting on the Kaggle Titanic data). The interesting part is the engineering around it.
 
 ## Quick start
 
@@ -29,7 +29,7 @@ curl -X POST http://localhost:8000/api/v1/predict \
 ```
 
 ```json
-{"survived": false, "survival_probability": 0.1233, "model_version": "20261212135405"}
+{"survived": false, "survival_probability": 0.072, "model_version": "20261212161034"}
 ```
 
 ## Endpoints
@@ -46,7 +46,7 @@ curl -X POST http://localhost:8000/api/v1/predict \
 
 Routes under `/api/v1` need an `X-API-Key` header when the server is started with `API_KEYS` (see [Authentication and rate limit](#authentication-and-rate-limit)). The probes and `/metrics` never do.
 
-Input fields use the Kaggle column names. `Age`, `Fare` and `Embarked` may be omitted and are imputed the same way as in training. Invalid values (for example `Pclass: 4` or an unknown field) return 422.
+Input fields use the Kaggle column names. `Age`, `Fare` and `Embarked` may be omitted and are imputed the same way as in training. `Name` is optional too (see [Model](#model)). Invalid values (for example `Pclass: 4` or an unknown field) return 422.
 
 ## Running without Docker
 
@@ -65,21 +65,45 @@ make test
 
 ## Model
 
-- Features: `Pclass`, `Sex`, `Age`, `SibSp`, `Parch`, `Fare`, `Embarked`.
-- Preprocessing: median imputation and scaling for numbers, most-frequent imputation and one-hot encoding for categories.
-- Classifier: `RandomForestClassifier(n_estimators=100, max_depth=10, random_state=42)`.
+- Inputs: `Pclass`, `Sex`, `Age`, `SibSp`, `Parch`, `Fare`, `Embarked` and, optionally, `Name`.
+- Derived feature: the title in the name (Mr, Mrs, Miss, Master, or Rare for the 23 passengers with other titles, such as Dr or Countess). It carries age and marital status at once, and "Master" picks out boys, who survived far more often than men (58% against 16% in the training data). When `Name` is missing, the title is guessed from `Sex` and `Age`.
+- Preprocessing: median imputation and scaling for numbers, most-frequent imputation and one-hot encoding for categories. Everything, title included, is one scikit-learn `Pipeline`.
+- Classifier: `GradientBoostingClassifier(n_estimators=100, learning_rate=0.1, max_depth=3, random_state=42)`.
 - Evaluation: stratified 80/20 split (712 / 179 passengers) plus 5-fold cross-validation on the training part.
 
 Results of `make train` on the 891-passenger training set:
 
 | Metric (held-out 179 passengers) | Value |
 |----------------------------------|-------|
-| Accuracy                         | 0.805 |
-| Precision                        | 0.804 |
-| Recall                           | 0.652 |
-| F1                               | 0.720 |
-| ROC AUC                          | 0.841 |
-| 5-fold CV accuracy (train split) | 0.812 ± 0.022 |
+| Accuracy                         | 0.816 |
+| Precision                        | 0.810 |
+| Recall                           | 0.681 |
+| F1                               | 0.740 |
+| ROC AUC                          | 0.845 |
+| 5-fold CV accuracy (train split) | 0.823 ± 0.020 |
+
+Without `Name`, the same held-out passengers get the same accuracy and a ROC AUC of 0.842, so callers that don't have the name lose very little.
+
+### How the model was chosen
+
+`scripts/compare_models.py` (`make compare`) scores four classifiers on three feature sets with 5-fold cross-validation repeated 5 times, on the training split only. The held-out passengers were used once, for the table above, after the choice.
+
+| Classifier | Features | CV accuracy | CV ROC AUC |
+|---|---|---:|---:|
+| Logistic regression | inputs only | 0.803 ± 0.034 | 0.853 ± 0.032 |
+| Logistic regression | + title | 0.823 ± 0.037 | 0.867 ± 0.030 |
+| Logistic regression | + title + family size | 0.823 ± 0.037 | 0.867 ± 0.030 |
+| Random forest (100 trees, depth 10) | inputs only | 0.817 ± 0.033 | 0.863 ± 0.034 |
+| Random forest (100 trees, depth 10) | + title | 0.820 ± 0.030 | 0.869 ± 0.034 |
+| Random forest (100 trees, depth 10) | + title + family size | 0.820 ± 0.031 | 0.868 ± 0.035 |
+| **Gradient boosting (100 trees, depth 3)** | **+ title** | **0.828 ± 0.028** | **0.883 ± 0.031** |
+| Gradient boosting (100 trees, depth 3) | inputs only | 0.826 ± 0.029 | 0.875 ± 0.031 |
+| Gradient boosting (100 trees, depth 3) | + title + family size | 0.824 ± 0.031 | 0.887 ± 0.029 |
+| Histogram gradient boosting | inputs only | 0.818 ± 0.036 | 0.868 ± 0.035 |
+| Histogram gradient boosting | + title | 0.819 ± 0.034 | 0.871 ± 0.034 |
+| Histogram gradient boosting | + title + family size | 0.819 ± 0.031 | 0.874 ± 0.033 |
+
+The gaps are small next to the spread between folds (about ± 0.03), so read this as "gradient boosting with the title is at least as good as the rest", not as a clear winner. The title helps every model, most of all the linear one. Family size (`SibSp + Parch + 1`) adds nothing the model can't already get from `SibSp` and `Parch`, so it was left out. The previous model, the random forest on the inputs only, scored 0.805 accuracy and 0.841 ROC AUC on the held-out passengers.
 
 ## Design choices
 
@@ -138,26 +162,26 @@ docker run -d --cpus=1 -p 8000:8000 ghcr.io/gabilima/titanic-prediction:latest
 python scripts/load_test.py --duration 60s   # add API_KEY=... if the server needs a key
 ```
 
-One container limited to one CPU, 60 seconds per row, with Locust running on the same 4-vCPU virtual machine (Intel Xeon, 2.30 GHz). Measured on 12 December 2026; expect different numbers on other hardware.
+One container limited to one CPU, 60 seconds per row, with Locust running on the same 4-vCPU virtual machine (Intel Xeon, 2.30 GHz). Measured on 12 December 2026 with the current model; expect different numbers on other hardware.
 
 | Scenario | Concurrent users | Requests/s | Passengers/s | p50 (ms) | p95 (ms) | p99 (ms) | Errors |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 1 passenger per request | 1 | 87 | 87 | 10 | 18 | 25 | 0 / 5223 |
-| 1 passenger per request | 10 | 92 | 92 | 110 | 130 | 170 | 0 / 5521 |
-| 1 passenger per request | 50 | 76 | 76 | 650 | 820 | 920 | 0 / 4553 |
-| 100 passengers per request | 1 | 76 | 7,554 | 12 | 17 | 23 | 0 / 4533 |
-| 100 passengers per request | 10 | 75 | 7,459 | 130 | 190 | 220 | 0 / 4476 |
+| 1 passenger per request | 1 | 128 | 128 | 7 | 11 | 16 | 0 / 7707 |
+| 1 passenger per request | 10 | 150 | 150 | 64 | 80 | 130 | 0 / 9022 |
+| 1 passenger per request | 50 | 140 | 140 | 340 | 460 | 530 | 0 / 8427 |
+| 100 passengers per request | 1 | 108 | 10,818 | 8 | 12 | 18 | 0 / 6492 |
+| 100 passengers per request | 10 | 113 | 11,287 | 82 | 140 | 190 | 0 / 6774 |
 
 What the numbers say:
 
-- One process answers about 90 requests per second, and a request on its own takes about 10 ms.
-- Scoring 100 passengers takes about as long as scoring one (12 ms against 10 ms at the median). Almost all of the time is a fixed cost per call. Timed outside the API, the preprocessing step takes about 2.6 ms and the forest about 3.5 ms for a single passenger, and the whole pipeline goes only from 6.7 ms to 7.2 ms for 100 passengers; HTTP and validation add the rest. A client with many passengers should use the batch endpoint: about 7,500 passengers per second instead of about 90.
-- Past about 10 requests in flight, extra requests only wait in line: the median goes from 110 ms with 10 users to 650 ms with 50.
-- More CPUs help only with more processes. Two Uvicorn workers on two CPUs served 144 requests per second with 10 users and 148 with 50 (p95 of 100 ms and 400 ms). In Kubernetes that means more replicas, which is what the HPA adds.
+- One process answers about 130 to 150 requests per second, and a request on its own takes about 7 ms.
+- Scoring 100 passengers takes about as long as scoring one (8 ms against 7 ms at the median), because almost all of the time is a fixed cost per call. Timed outside the API, the whole pipeline takes 3.9 ms for one passenger and 4.0 ms for 100. Most of that is the preprocessing step (3.4 ms); the classifier itself takes 0.16 ms. HTTP and validation add the rest. A client with many passengers should use the batch endpoint: about 11,000 passengers per second instead of about 150.
+- Past about 10 requests in flight, extra requests only wait in line: the median goes from 64 ms with 10 users to 340 ms with 50.
+- More CPUs help only with more processes. Two Uvicorn workers on two CPUs served 267 requests per second with 10 users and 256 with 50 (p95 of 65 ms and 270 ms). In Kubernetes that means more replicas, which is what the HPA adds.
 
 ### What the first run found
 
-The first version of the API ran inference in FastAPI's default thread pool, which allows up to 40 threads. Inference holds Python's GIL most of the time, so parallel requests fought over it, and throughput fell when load went up. Pinning the container to a single core (`--cpuset-cpus=0`) made the drop disappear. Limiting inference to one thread per process fixed it. Same setup as above:
+The first version of the API ran inference in FastAPI's default thread pool, which allows up to 40 threads. Inference holds Python's GIL most of the time, so parallel requests fought over it, and throughput fell when load went up. Pinning the container to a single core (`--cpuset-cpus=0`) made the drop disappear. Limiting inference to one thread per process fixed it. Same setup as above, with the random forest the API used at the time:
 
 | Scenario | Concurrent users | Requests/s before | Requests/s after | p95 before (ms) | p95 after (ms) |
 |---|---:|---:|---:|---:|---:|
@@ -165,6 +189,8 @@ The first version of the API ran inference in FastAPI's default thread pool, whi
 | 1 passenger per request | 10 | 55 | 92 | 240 | 130 |
 | 1 passenger per request | 50 | 55 | 76 | 1200 | 820 |
 | 100 passengers per request | 10 | 49 | 75 | 280 | 190 |
+
+The switch to gradient boosting (see [Model](#model)) then raised throughput to the numbers in the first table: its 100 shallow trees score a passenger in 0.16 ms, against about 3.5 ms for the forest's 100 deeper ones.
 
 ## Kubernetes
 

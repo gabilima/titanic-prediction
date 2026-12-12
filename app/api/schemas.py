@@ -17,6 +17,7 @@ class Passenger(BaseModel):
                 "Parch": 0,
                 "Fare": 7.25,
                 "Embarked": "S",
+                "Name": "Braund, Mr. Owen Harris",
             }
         },
     )
@@ -29,6 +30,15 @@ class Passenger(BaseModel):
     Fare: float | None = Field(default=None, ge=0, description="Missing values are imputed")
     Embarked: Literal["C", "Q", "S"] | None = Field(
         default=None, description="Port of embarkation; missing values are imputed"
+    )
+    Name: str | None = Field(
+        default=None,
+        max_length=200,
+        description=(
+            "Full name in the Kaggle format, e.g. 'Braund, Mr. Owen Harris'. Only the title "
+            "(Mr, Mrs, Miss, Master or another) is used; without it, the title is guessed "
+            "from Sex and Age."
+        ),
     )
 
 

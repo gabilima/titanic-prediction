@@ -19,7 +19,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from app.ml.features import CATEGORICAL_FEATURES, NUMERICAL_FEATURES
+from app.ml.features import INPUT_CATEGORICAL, INPUT_NUMERICAL
 
 MISSING = "__missing__"
 EPSILON = 1e-4  # keeps the log finite when a bin is empty on one side
@@ -28,7 +28,7 @@ EPSILON = 1e-4  # keeps the log finite when a bin is empty on one side
 def build_reference(df: pd.DataFrame) -> dict[str, Any]:
     """Profile of each feature in the training data, saved with the model."""
     reference: dict[str, Any] = {}
-    for feature in NUMERICAL_FEATURES:
+    for feature in INPUT_NUMERICAL:
         values = df[feature].dropna().to_numpy(dtype=float)
         # Inner decile edges; np.unique drops repeated edges (SibSp, Parch are mostly 0).
         edges = np.unique(np.quantile(values, np.linspace(0.1, 0.9, 9))).tolist()
@@ -37,7 +37,7 @@ def build_reference(df: pd.DataFrame) -> dict[str, Any]:
             "edges": edges,
             "proportions": _numerical_proportions(df[feature], edges),
         }
-    for feature in CATEGORICAL_FEATURES:
+    for feature in INPUT_CATEGORICAL:
         reference[feature] = {
             "type": "categorical",
             "proportions": _categorical_proportions(df[feature]),
@@ -85,8 +85,10 @@ class DriftMonitor:
         self._lock = threading.Lock()
 
     def add(self, rows: list[dict[str, Any]]) -> None:
+        # Keep only the monitored features, so nothing else (such as names) is retained.
+        trimmed = [{feature: row.get(feature) for feature in self.reference} for row in rows]
         with self._lock:
-            self.window.extend(rows)
+            self.window.extend(trimmed)
 
     def scores(self) -> dict[str, float] | None:
         """PSI per feature, or None while the window is smaller than `min_samples`."""

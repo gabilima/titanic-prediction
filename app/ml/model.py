@@ -11,17 +11,19 @@ from typing import Any
 
 import joblib
 import pandas as pd
-from sklearn.ensemble import RandomForestClassifier
+from sklearn.ensemble import GradientBoostingClassifier
 from sklearn.pipeline import Pipeline
 
-from app.ml.features import FEATURES, build_preprocessor
+from app.ml.features import INPUT_COLUMNS, build_preprocessor
 
 MODEL_FILENAME = "model.joblib"
 METADATA_FILENAME = "model_metadata.json"
 
+# Chosen with scripts/compare_models.py (see "Model" in the README).
 DEFAULT_PARAMS: dict[str, Any] = {
     "n_estimators": 100,
-    "max_depth": 10,
+    "learning_rate": 0.1,
+    "max_depth": 3,
     "random_state": 42,
 }
 
@@ -30,7 +32,7 @@ def build_pipeline(params: dict[str, Any] | None = None) -> Pipeline:
     return Pipeline(
         steps=[
             ("preprocess", build_preprocessor()),
-            ("classifier", RandomForestClassifier(**(params or DEFAULT_PARAMS))),
+            ("classifier", GradientBoostingClassifier(**(params or DEFAULT_PARAMS))),
         ]
     )
 
@@ -46,7 +48,8 @@ class TitanicModel:
 
     def predict_proba(self, passengers: pd.DataFrame) -> list[float]:
         """Probability of survival for each row."""
-        return self.pipeline.predict_proba(passengers[FEATURES])[:, 1].tolist()
+        frame = passengers.reindex(columns=INPUT_COLUMNS)  # a missing Name column -> None
+        return self.pipeline.predict_proba(frame)[:, 1].tolist()
 
     def save(self, model_dir: Path) -> None:
         model_dir.mkdir(parents=True, exist_ok=True)

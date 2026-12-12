@@ -21,7 +21,7 @@ from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_sc
 from sklearn.model_selection import StratifiedKFold, cross_val_score, train_test_split
 
 from app.core.logging import configure_logging
-from app.ml.features import FEATURES, TARGET
+from app.ml.features import INPUT_COLUMNS, TARGET
 from app.ml.model import DEFAULT_PARAMS, TitanicModel, build_pipeline
 from app.monitoring.drift import build_reference
 
@@ -33,7 +33,7 @@ RANDOM_STATE = 42
 
 def load_dataset(path: Path) -> pd.DataFrame:
     df = pd.read_csv(path)
-    missing = [c for c in [*FEATURES, TARGET] if c not in df.columns]
+    missing = [c for c in [*INPUT_COLUMNS, TARGET] if c not in df.columns]
     if missing:
         raise ValueError(f"{path} is missing columns: {missing}")
     return df
@@ -54,7 +54,7 @@ def train(
     df: pd.DataFrame, params: dict[str, Any] | None = None
 ) -> tuple[TitanicModel, dict[str, float]]:
     params = params or DEFAULT_PARAMS
-    X, y = df[FEATURES], df[TARGET]
+    X, y = df[INPUT_COLUMNS], df[TARGET]
     X_train, X_test, y_train, y_test = train_test_split(
         X, y, test_size=TEST_SIZE, stratify=y, random_state=RANDOM_STATE
     )
@@ -72,9 +72,9 @@ def train(
     model.metadata = {
         "version": trained_at.strftime("%Y%m%d%H%M%S"),
         "trained_at": trained_at.isoformat(),
-        "algorithm": "RandomForestClassifier",
+        "algorithm": type(pipeline.named_steps["classifier"]).__name__,
         "params": params,
-        "features": FEATURES,
+        "features": INPUT_COLUMNS,
         "n_train": len(X_train),
         "n_test": len(X_test),
         "test_metrics": {k: round(v, 4) for k, v in metrics.items()},
