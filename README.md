@@ -107,14 +107,24 @@ Every request is logged as one JSON line with a request ID, which is also return
 
 `k8s/` contains a namespace, ConfigMap, Deployment (2 replicas, rolling updates with no unavailable pods, readiness and liveness probes, resource limits, non-root and read-only root filesystem), Service, HorizontalPodAutoscaler (CPU based, 2 to 10 replicas) and PodDisruptionBudget.
 
+`k8s/gateway/` exposes the API with the [Gateway API](https://gateway-api.sigs.k8s.io/) (Gateway + HTTPRoute) through [Envoy Gateway](https://gateway.envoyproxy.io/). It uses the Gateway API instead of an Ingress because the widely used ingress-nginx controller was [retired in March 2026](https://kubernetes.io/blog/2025/11/11/ingress-nginx-retirement/).
+
+On every push and pull request, CI runs `scripts/k8s_smoke_test.sh`: it creates a [kind](https://kind.sigs.k8s.io/) cluster, installs Envoy Gateway, deploys the image, waits for the rollout and sends a prediction through the gateway. The same script runs locally if you have Docker, kind, kubectl and Helm:
+
 ```bash
-docker build -t titanic-prediction:latest .
-kind load docker-image titanic-prediction:latest   # or push to your registry
-kubectl apply -k k8s
-kubectl -n titanic port-forward svc/titanic-api 8000:80
+docker build -t titanic-prediction:local .
+scripts/k8s_smoke_test.sh
 ```
 
-CI validates the manifests against the Kubernetes 1.31 schema with kubeconform. They have not been applied to a real cluster yet.
+To deploy to your own cluster, push the image to a registry the cluster can pull from (CI publishes it to `ghcr.io/gabilima/titanic-prediction`), then:
+
+```bash
+kubectl apply -k k8s
+kubectl -n titanic set image deployment/titanic-api api=ghcr.io/gabilima/titanic-prediction:latest
+kubectl apply -k k8s/gateway   # needs a Gateway API implementation; edit controllerName if it isn't Envoy Gateway
+```
+
+The HPA needs metrics-server in the cluster, which kind does not install by default, so the autoscaling itself is not exercised in CI.
 
 ## CI/CD
 
@@ -122,9 +132,10 @@ GitHub Actions runs on every push and pull request:
 
 1. `ruff` (lint and format) and `pytest`. Tests use a small synthetic dataset, so they run offline in a few seconds;
 2. builds the Docker image, starts it and sends a real prediction;
-3. validates the Kubernetes manifests.
+3. validates the Kubernetes and Gateway API manifests against their schemas;
+4. deploys to a kind cluster and predicts through the gateway (see above).
 
-When all three pass on `main` or on a version tag (`v1.2.0`), the image is published to GitHub Container Registry as `latest`, as the version number and as the commit SHA:
+When all four pass on `main` or on a version tag (`v1.2.0`), the image is published to GitHub Container Registry as `latest`, as the version number and as the commit SHA:
 
 ```bash
 docker run -p 8000:8000 ghcr.io/gabilima/titanic-prediction:latest
