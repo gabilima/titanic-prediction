@@ -29,7 +29,7 @@ curl -X POST http://localhost:8000/api/v1/predict \
 ```
 
 ```json
-{"survived": false, "survival_probability": 0.1233, "model_version": "20261212135405"}
+{"survived": false, "survival_probability": 0.072, "model_version": "20261212161034"}
 ```
 
 ## Endpoints
@@ -162,26 +162,26 @@ docker run -d --cpus=1 -p 8000:8000 ghcr.io/gabilima/titanic-prediction:latest
 python scripts/load_test.py --duration 60s   # add API_KEY=... if the server needs a key
 ```
 
-One container limited to one CPU, 60 seconds per row, with Locust running on the same 4-vCPU virtual machine (Intel Xeon, 2.30 GHz). Measured on 12 December 2026; expect different numbers on other hardware.
+One container limited to one CPU, 60 seconds per row, with Locust running on the same 4-vCPU virtual machine (Intel Xeon, 2.30 GHz). Measured on 12 December 2026 with the current model; expect different numbers on other hardware.
 
 | Scenario | Concurrent users | Requests/s | Passengers/s | p50 (ms) | p95 (ms) | p99 (ms) | Errors |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 1 passenger per request | 1 | 87 | 87 | 10 | 18 | 25 | 0 / 5223 |
-| 1 passenger per request | 10 | 92 | 92 | 110 | 130 | 170 | 0 / 5521 |
-| 1 passenger per request | 50 | 76 | 76 | 650 | 820 | 920 | 0 / 4553 |
-| 100 passengers per request | 1 | 76 | 7,554 | 12 | 17 | 23 | 0 / 4533 |
-| 100 passengers per request | 10 | 75 | 7,459 | 130 | 190 | 220 | 0 / 4476 |
+| 1 passenger per request | 1 | 128 | 128 | 7 | 11 | 16 | 0 / 7707 |
+| 1 passenger per request | 10 | 150 | 150 | 64 | 80 | 130 | 0 / 9022 |
+| 1 passenger per request | 50 | 140 | 140 | 340 | 460 | 530 | 0 / 8427 |
+| 100 passengers per request | 1 | 108 | 10,818 | 8 | 12 | 18 | 0 / 6492 |
+| 100 passengers per request | 10 | 113 | 11,287 | 82 | 140 | 190 | 0 / 6774 |
 
 What the numbers say:
 
-- One process answers about 90 requests per second, and a request on its own takes about 10 ms.
-- Scoring 100 passengers takes about as long as scoring one (12 ms against 10 ms at the median). Almost all of the time is a fixed cost per call. Timed outside the API, the preprocessing step takes about 2.6 ms and the forest about 3.5 ms for a single passenger, and the whole pipeline goes only from 6.7 ms to 7.2 ms for 100 passengers; HTTP and validation add the rest. A client with many passengers should use the batch endpoint: about 7,500 passengers per second instead of about 90.
-- Past about 10 requests in flight, extra requests only wait in line: the median goes from 110 ms with 10 users to 650 ms with 50.
-- More CPUs help only with more processes. Two Uvicorn workers on two CPUs served 144 requests per second with 10 users and 148 with 50 (p95 of 100 ms and 400 ms). In Kubernetes that means more replicas, which is what the HPA adds.
+- One process answers about 130 to 150 requests per second, and a request on its own takes about 7 ms.
+- Scoring 100 passengers takes about as long as scoring one (8 ms against 7 ms at the median), because almost all of the time is a fixed cost per call. Timed outside the API, the whole pipeline takes 3.9 ms for one passenger and 4.0 ms for 100. Most of that is the preprocessing step (3.4 ms); the classifier itself takes 0.16 ms. HTTP and validation add the rest. A client with many passengers should use the batch endpoint: about 11,000 passengers per second instead of about 150.
+- Past about 10 requests in flight, extra requests only wait in line: the median goes from 64 ms with 10 users to 340 ms with 50.
+- More CPUs help only with more processes. Two Uvicorn workers on two CPUs served 267 requests per second with 10 users and 256 with 50 (p95 of 65 ms and 270 ms). In Kubernetes that means more replicas, which is what the HPA adds.
 
 ### What the first run found
 
-The first version of the API ran inference in FastAPI's default thread pool, which allows up to 40 threads. Inference holds Python's GIL most of the time, so parallel requests fought over it, and throughput fell when load went up. Pinning the container to a single core (`--cpuset-cpus=0`) made the drop disappear. Limiting inference to one thread per process fixed it. Same setup as above:
+The first version of the API ran inference in FastAPI's default thread pool, which allows up to 40 threads. Inference holds Python's GIL most of the time, so parallel requests fought over it, and throughput fell when load went up. Pinning the container to a single core (`--cpuset-cpus=0`) made the drop disappear. Limiting inference to one thread per process fixed it. Same setup as above, with the random forest the API used at the time:
 
 | Scenario | Concurrent users | Requests/s before | Requests/s after | p95 before (ms) | p95 after (ms) |
 |---|---:|---:|---:|---:|---:|
@@ -189,6 +189,8 @@ The first version of the API ran inference in FastAPI's default thread pool, whi
 | 1 passenger per request | 10 | 55 | 92 | 240 | 130 |
 | 1 passenger per request | 50 | 55 | 76 | 1200 | 820 |
 | 100 passengers per request | 10 | 49 | 75 | 280 | 190 |
+
+The switch to gradient boosting (see [Model](#model)) then raised throughput to the numbers in the first table: its 100 shallow trees score a passenger in 0.16 ms, against about 3.5 ms for the forest's 100 deeper ones.
 
 ## Kubernetes
 
