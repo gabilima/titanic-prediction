@@ -83,7 +83,6 @@ def test_metrics_endpoint_counts_predictions(client):
 
 
 def test_service_starts_without_model(tmp_path, monkeypatch):
-    from fastapi.testclient import TestClient
 
     from app.core.config import get_settings
 
@@ -156,16 +155,6 @@ def test_inference_runs_one_at_a_time_by_default(client, monkeypatch):
     assert _max_concurrent_inferences(client, monkeypatch, requests=8) == 1
 
 
-def test_inference_threads_setting_raises_the_cap(model_dir, monkeypatch):
-    monkeypatch.setenv("MODEL_DIR", str(model_dir))
-    monkeypatch.setenv("INFERENCE_THREADS", "3")
-    from app.core.config import get_settings
-
-    get_settings.cache_clear()
-    from app.main import app
-
-    try:
-        with TestClient(app) as client:
-            assert _max_concurrent_inferences(client, monkeypatch, requests=8) == 3
-    finally:
-        get_settings.cache_clear()
+def test_inference_threads_setting_raises_the_cap(make_client, monkeypatch):
+    client = make_client(INFERENCE_THREADS="3")
+    assert _max_concurrent_inferences(client, monkeypatch, requests=8) == 3

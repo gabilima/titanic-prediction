@@ -43,13 +43,29 @@ def model_dir(dataset, tmp_path_factory):
 
 
 @pytest.fixture
-def client(model_dir, monkeypatch):
-    monkeypatch.setenv("MODEL_DIR", str(model_dir))
+def make_client(model_dir, monkeypatch):
+    """Start the app with extra environment variables, e.g. make_client(API_KEYS="k")."""
     from app.core.config import get_settings
-
-    get_settings.cache_clear()
     from app.main import app
 
-    with TestClient(app) as test_client:
-        yield test_client
+    clients = []
+
+    def _make(**env: str) -> TestClient:
+        monkeypatch.setenv("MODEL_DIR", str(model_dir))
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+        get_settings.cache_clear()
+        test_client = TestClient(app)
+        test_client.__enter__()
+        clients.append(test_client)
+        return test_client
+
+    yield _make
+    for test_client in clients:
+        test_client.__exit__(None, None, None)
     get_settings.cache_clear()
+
+
+@pytest.fixture
+def client(make_client):
+    return make_client()

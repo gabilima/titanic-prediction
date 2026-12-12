@@ -6,9 +6,11 @@ Two scenarios, run one at a time so their numbers do not mix:
     locust -f loadtest/locustfile.py --host http://localhost:8000 BatchPredictUser
 
 Each simulated user sends its next request as soon as the previous one returns,
-so the number of users is the number of requests in flight.
+so the number of users is the number of requests in flight. If the server needs an
+API key, pass it in the API_KEY environment variable.
 """
 
+import os
 import random
 
 from locust import HttpUser, constant, task
@@ -33,23 +35,23 @@ def random_passenger(rng: random.Random) -> dict:
     return passenger
 
 
-class SinglePredictUser(HttpUser):
+class _PredictUser(HttpUser):
+    abstract = True
     wait_time = constant(0)
 
     def on_start(self):
         self.rng = random.Random()
+        if os.environ.get("API_KEY"):
+            self.client.headers["X-API-Key"] = os.environ["API_KEY"]
 
+
+class SinglePredictUser(_PredictUser):
     @task
     def predict(self):
         self.client.post("/api/v1/predict", json=random_passenger(self.rng))
 
 
-class BatchPredictUser(HttpUser):
-    wait_time = constant(0)
-
-    def on_start(self):
-        self.rng = random.Random()
-
+class BatchPredictUser(_PredictUser):
     @task
     def predict_batch(self):
         passengers = [random_passenger(self.rng) for _ in range(BATCH_SIZE)]

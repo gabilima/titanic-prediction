@@ -38,6 +38,11 @@ spec:
           envFrom:
             - configMapRef:
                 name: titanic-api-config
+            # API_KEYS lives in a Secret you create yourself (see the README). Without
+            # it the pods still start, with authentication off.
+            - secretRef:
+                name: titanic-api-keys
+                optional: true
           resources:
             requests:
               cpu: 100m
