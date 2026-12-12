@@ -216,6 +216,32 @@ kubectl apply -k k8s/gateway   # needs a Gateway API implementation; edit contro
 
 The HPA needs metrics-server in the cluster, which kind does not install by default, so the autoscaling itself is not exercised in CI.
 
+## Deploying to Google Cloud Run
+
+`infra/gcp/` is Terraform for running the published image on [Cloud Run](https://cloud.google.com/run): the service (scales to zero, at most `max_instances` instances), a service account for it, the API keys in Secret Manager, public access (the API key protects `/api/v1`), and the pieces that let GitHub Actions deploy without a key file (Workload Identity Federation limited to this repository's `main` branch).
+
+You need a Google Cloud project with billing turned on, plus Terraform and the gcloud CLI.
+
+```bash
+gcloud auth application-default login
+cd infra/gcp
+cp terraform.tfvars.example terraform.tfvars   # set project_id and api_keys
+terraform init
+terraform apply
+curl -H "X-API-Key: <your key>" "$(terraform output -raw url)/api/v1/model"
+```
+
+To deploy every merge to `main`, save the values of `terraform output github_variables` as repository variables (Settings > Secrets and variables > Actions > Variables). From then on CI's `deploy` job sends each newly published image to Cloud Run and checks that `/ready` answers; until the variables exist, the job is skipped.
+
+Cost: Cloud Run's free tier covers, every month, 2 million requests, 180,000 vCPU-seconds and 360,000 GiB-seconds ([pricing page](https://cloud.google.com/run/pricing), checked in December 2026; prices change). With CPU billed only while a request is being handled and no instances kept warm, a demo stays well inside it. Setting a budget alert in the Google Cloud console is still a good idea.
+
+Things that work differently there:
+
+- Prometheus metrics, drift windows and rate-limit counters live in each instance's memory, so they reset whenever Cloud Run scales to zero. Cloud Run's own request metrics are in Cloud Monitoring.
+- `/metrics` is reachable by anyone who has the URL.
+- The first request after a quiet period waits for an instance to start.
+- The API keys are also written to the Terraform state, which stays on your machine (it is git-ignored).
+
 ## CI/CD
 
 GitHub Actions runs on every push and pull request:
@@ -223,9 +249,10 @@ GitHub Actions runs on every push and pull request:
 1. `ruff` (lint and format) and `pytest`. Tests use a small synthetic dataset, so they run offline in a few seconds;
 2. builds the Docker image, starts it and sends a real prediction;
 3. validates the Kubernetes and Gateway API manifests against their schemas;
-4. deploys to a kind cluster and predicts through the gateway with an API key (see above).
+4. deploys to a kind cluster and predicts through the gateway with an API key (see above);
+5. checks that the Terraform in `infra/gcp` is formatted and valid.
 
-When all four pass on `main` or on a version tag (`v1.2.0`), the image is published to GitHub Container Registry as `latest`, as the version number and as the commit SHA:
+When all five pass on `main` or on a version tag (`v1.2.0`), the image is published to GitHub Container Registry as `latest`, as the version number and as the commit SHA. On `main`, it is then deployed to Cloud Run if that has been set up (see above).
 
 ```bash
 docker run -p 8000:8000 ghcr.io/gabilima/titanic-prediction:latest
@@ -240,6 +267,7 @@ app/
   ml/           features, model artifact, training script
   monitoring/   Prometheus metrics
   main.py       FastAPI app, request logging and metrics middleware
+infra/gcp/      Terraform for Google Cloud Run
 k8s/            Kubernetes manifests (kustomize)
 loadtest/       Locust scenarios
 monitoring/     Prometheus config, alert rules, Grafana dashboard
