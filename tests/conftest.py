@@ -28,9 +28,16 @@ def dataset() -> pd.DataFrame:
             "Embarked": rng.choice(["C", "Q", "S"], n),
         }
     )
+    titles = np.where(
+        sex == "male",
+        np.where(df["Age"] < 13, "Master", "Mr"),
+        np.where(df["Age"] >= 25, "Mrs", "Miss"),
+    )
+    df["Name"] = [f"Doe, {title}. Passenger {i}" for i, title in enumerate(titles)]
     # Missing values, as in the real data.
     df.loc[df.sample(frac=0.2, random_state=1).index, "Age"] = np.nan
     df.loc[df.sample(n=2, random_state=2).index, "Embarked"] = np.nan
+    df.loc[df.sample(n=5, random_state=3).index, "Name"] = np.nan
     return df
 
 

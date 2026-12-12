@@ -68,7 +68,7 @@ def test_batch_limits(client, monkeypatch):
 
 def test_model_info(client):
     body = client.get("/api/v1/model").json()
-    assert body["metadata"]["algorithm"] == "RandomForestClassifier"
+    assert body["metadata"]["algorithm"] == "GradientBoostingClassifier"
     assert "test_metrics" in body["metadata"]
 
 
@@ -158,3 +158,19 @@ def test_inference_runs_one_at_a_time_by_default(client, monkeypatch):
 def test_inference_threads_setting_raises_the_cap(make_client, monkeypatch):
     client = make_client(INFERENCE_THREADS="3")
     assert _max_concurrent_inferences(client, monkeypatch, requests=8) == 3
+
+
+def test_name_is_optional_and_used_for_the_title(client):
+    boy = {**PASSENGER, "Sex": "male", "Age": None, "Pclass": 2}
+    without_name = client.post("/api/v1/predict", json=boy)
+    as_master = client.post("/api/v1/predict", json={**boy, "Name": "Doe, Master. Tom"})
+    as_mister = client.post("/api/v1/predict", json={**boy, "Name": "Doe, Mr. Tom"})
+    assert without_name.status_code == as_master.status_code == as_mister.status_code == 200
+    # No name and unknown age: the title falls back to "Mr", so both answers match.
+    assert without_name.json() == as_mister.json()
+
+
+def test_drift_window_does_not_keep_names(client):
+    client.post("/api/v1/predict", json={**PASSENGER, "Name": "Doe, Mrs. Jane"})
+    (row,) = client.app.state.drift.window
+    assert "Name" not in row

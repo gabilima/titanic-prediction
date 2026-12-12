@@ -2,7 +2,7 @@
 
 A small, complete example of taking a scikit-learn model to production: training with tracked metrics, a FastAPI service, Prometheus metrics with a Grafana dashboard, a Docker image that trains the model at build time, Kubernetes manifests and CI.
 
-The model itself is deliberately simple (a random forest on the Kaggle Titanic data). The interesting part is the engineering around it.
+The model itself is deliberately simple (gradient boosting on the Kaggle Titanic data). The interesting part is the engineering around it.
 
 ## Quick start
 
@@ -46,7 +46,7 @@ curl -X POST http://localhost:8000/api/v1/predict \
 
 Routes under `/api/v1` need an `X-API-Key` header when the server is started with `API_KEYS` (see [Authentication and rate limit](#authentication-and-rate-limit)). The probes and `/metrics` never do.
 
-Input fields use the Kaggle column names. `Age`, `Fare` and `Embarked` may be omitted and are imputed the same way as in training. Invalid values (for example `Pclass: 4` or an unknown field) return 422.
+Input fields use the Kaggle column names. `Age`, `Fare` and `Embarked` may be omitted and are imputed the same way as in training. `Name` is optional too (see [Model](#model)). Invalid values (for example `Pclass: 4` or an unknown field) return 422.
 
 ## Running without Docker
 
@@ -65,21 +65,45 @@ make test
 
 ## Model
 
-- Features: `Pclass`, `Sex`, `Age`, `SibSp`, `Parch`, `Fare`, `Embarked`.
-- Preprocessing: median imputation and scaling for numbers, most-frequent imputation and one-hot encoding for categories.
-- Classifier: `RandomForestClassifier(n_estimators=100, max_depth=10, random_state=42)`.
+- Inputs: `Pclass`, `Sex`, `Age`, `SibSp`, `Parch`, `Fare`, `Embarked` and, optionally, `Name`.
+- Derived feature: the title in the name (Mr, Mrs, Miss, Master, or Rare for the 23 passengers with other titles, such as Dr or Countess). It carries age and marital status at once, and "Master" picks out boys, who survived far more often than men (58% against 16% in the training data). When `Name` is missing, the title is guessed from `Sex` and `Age`.
+- Preprocessing: median imputation and scaling for numbers, most-frequent imputation and one-hot encoding for categories. Everything, title included, is one scikit-learn `Pipeline`.
+- Classifier: `GradientBoostingClassifier(n_estimators=100, learning_rate=0.1, max_depth=3, random_state=42)`.
 - Evaluation: stratified 80/20 split (712 / 179 passengers) plus 5-fold cross-validation on the training part.
 
 Results of `make train` on the 891-passenger training set:
 
 | Metric (held-out 179 passengers) | Value |
 |----------------------------------|-------|
-| Accuracy                         | 0.805 |
-| Precision                        | 0.804 |
-| Recall                           | 0.652 |
-| F1                               | 0.720 |
-| ROC AUC                          | 0.841 |
-| 5-fold CV accuracy (train split) | 0.812 ± 0.022 |
+| Accuracy                         | 0.816 |
+| Precision                        | 0.810 |
+| Recall                           | 0.681 |
+| F1                               | 0.740 |
+| ROC AUC                          | 0.845 |
+| 5-fold CV accuracy (train split) | 0.823 ± 0.020 |
+
+Without `Name`, the same held-out passengers get the same accuracy and a ROC AUC of 0.842, so callers that don't have the name lose very little.
+
+### How the model was chosen
+
+`scripts/compare_models.py` (`make compare`) scores four classifiers on three feature sets with 5-fold cross-validation repeated 5 times, on the training split only. The held-out passengers were used once, for the table above, after the choice.
+
+| Classifier | Features | CV accuracy | CV ROC AUC |
+|---|---|---:|---:|
+| Logistic regression | inputs only | 0.803 ± 0.034 | 0.853 ± 0.032 |
+| Logistic regression | + title | 0.823 ± 0.037 | 0.867 ± 0.030 |
+| Logistic regression | + title + family size | 0.823 ± 0.037 | 0.867 ± 0.030 |
+| Random forest (100 trees, depth 10) | inputs only | 0.817 ± 0.033 | 0.863 ± 0.034 |
+| Random forest (100 trees, depth 10) | + title | 0.820 ± 0.030 | 0.869 ± 0.034 |
+| Random forest (100 trees, depth 10) | + title + family size | 0.820 ± 0.031 | 0.868 ± 0.035 |
+| **Gradient boosting (100 trees, depth 3)** | **+ title** | **0.828 ± 0.028** | **0.883 ± 0.031** |
+| Gradient boosting (100 trees, depth 3) | inputs only | 0.826 ± 0.029 | 0.875 ± 0.031 |
+| Gradient boosting (100 trees, depth 3) | + title + family size | 0.824 ± 0.031 | 0.887 ± 0.029 |
+| Histogram gradient boosting | inputs only | 0.818 ± 0.036 | 0.868 ± 0.035 |
+| Histogram gradient boosting | + title | 0.819 ± 0.034 | 0.871 ± 0.034 |
+| Histogram gradient boosting | + title + family size | 0.819 ± 0.031 | 0.874 ± 0.033 |
+
+The gaps are small next to the spread between folds (about ± 0.03), so read this as "gradient boosting with the title is at least as good as the rest", not as a clear winner. The title helps every model, most of all the linear one. Family size (`SibSp + Parch + 1`) adds nothing the model can't already get from `SibSp` and `Parch`, so it was left out. The previous model, the random forest on the inputs only, scored 0.805 accuracy and 0.841 ROC AUC on the held-out passengers.
 
 ## Design choices
 
