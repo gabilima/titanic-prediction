@@ -24,6 +24,12 @@ mlflow.db
 mlartifacts/
 *.joblib
 
+# Terraform: provider cache, state (holds the API keys) and your variables
+.terraform/
+*.tfstate
+*.tfstate.*
+terraform.tfvars
+
 # Editors and OS
 .idea/
 .vscode/
